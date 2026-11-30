@@ -2,7 +2,8 @@
 
 A tiny desktop companion that lives right on your screen.
 
-<img width="244" height="246" alt="Clawd desktop pet" src="https://github.com" />
+<img width="244" height="246" alt="*Clawd sleeping" src="https://github.com/user-attachments/assets/eb76533d-455f-4ce8-8c31-1d0eb7f7b7b2" />
+
 
 ## ✨ Features
 
