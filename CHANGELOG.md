@@ -30,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Dance animation now raises and lowers the pet's arms instead of moving its legs.
+- Dance animation moves the pet's attached side arm blocks up and down instead of moving its legs.
 - Legs remain static during the dance.
 - The UI is fully translated to English.
 - Context menu reorganized into Feed, Dance, Throw, Mini-games, Stats, Move here, Sleep / Wake, Always on top, Autostart and Exit.

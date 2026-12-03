@@ -380,7 +380,7 @@ class Pet:
         down = (3, 4)
         left = up if phase == 0 else down
         right = down if phase == 0 else up
-        for col, rows in ((-1, left), (12, right)):
+        for col, rows in ((0, left), (11, right)):
             for j in rows:
                 cv.create_rectangle(ox + col * S, oy + j * S,
                                     ox + (col + 1) * S, oy + (j + 1) * S,
@@ -400,11 +400,12 @@ class Pet:
     def draw(self, frame, dancing=False):
         cv = self.cv
         cv.delete("all")
-        hop = -abs((self.t // 4) % 6 - 3) * 2 if self.t < self.dance_until else 0
+        hop = -abs((self.t // 4) % 6 - 3) * 2 if dancing else 0
         ox, oy = OX, OY + hop
+        skip = {(0, 2), (0, 3), (11, 2), (11, 3)} if dancing else set()
         for j, row in enumerate(BODY + LEGS[frame]):
             for i, c in enumerate(row):
-                if c in COL:
+                if c in COL and (i, j) not in skip:
                     cv.create_rectangle(ox + i * S, oy + j * S, ox + (i + 1) * S,
                                         oy + (j + 1) * S, fill=COL[c], outline="")
         if dancing:
