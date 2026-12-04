@@ -1,20 +1,26 @@
 import json
 import os
+import shutil
 import sys
 
 if getattr(sys, "frozen", False):
     FOLDER = os.path.dirname(os.path.abspath(sys.executable))
 else:
     FOLDER = os.path.dirname(os.path.abspath(__file__))
-PATH = os.path.join(FOLDER, "clawd_state.json")
+LOCAL = os.path.join(FOLDER, "clawd_state.json")
+APPDATA = os.path.join(
+    os.environ.get("APPDATA", FOLDER), "Clawd", "clawd_state.json"
+)
 
 DEFAULTS = {
+    "version": 3,
     "name": "clawd",
     "pets": 0,
     "throws": 0,
     "feeds": 0,
-    "games": 0,
-    "best": 0,
+    "holes": 0,
+    "best_hole": 0,
+    "golf_strokes": 0,
     "sleep": 0.0,
     "uptime": 0.0,
     "distance": 0.0,
@@ -23,15 +29,12 @@ DEFAULTS = {
 }
 
 
-def load_state():
-    data = dict(DEFAULTS)
-    try:
-        with open(PATH, "r", encoding="utf-8") as f:
-            raw = json.load(f)
-    except (OSError, ValueError):
-        return data
+def _read(path):
+    with open(path, "r", encoding="utf-8") as f:
+        raw = json.load(f)
     if not isinstance(raw, dict):
-        return data
+        return None
+    data = dict(DEFAULTS)
     for key, default in DEFAULTS.items():
         if key not in raw:
             continue
@@ -48,15 +51,38 @@ def load_state():
     return data
 
 
-def save_state(data):
+def load_state():
+    for path in (LOCAL, APPDATA):
+        try:
+            data = _read(path)
+        except (OSError, ValueError):
+            continue
+        if data is not None:
+            return data
+    return dict(DEFAULTS)
+
+
+def _write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     merged = dict(DEFAULTS)
     for key in DEFAULTS:
         if key in data:
             merged[key] = data[key]
-    tmp = PATH + ".tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(merged, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, PATH)
-    except OSError:
-        pass
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(merged, f, ensure_ascii=False, indent=2)
+    if os.path.exists(path):
+        try:
+            shutil.copyfile(path, path + ".bak")
+        except OSError:
+            pass
+    os.replace(tmp, path)
+
+
+def save_state(data):
+    for path in (LOCAL, APPDATA):
+        try:
+            _write(path, data)
+            return
+        except OSError:
+            continue

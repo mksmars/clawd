@@ -22,7 +22,7 @@ ICONS = {
     "moon": (["0011000", "0111000", "1110000", "1100000", "1110000", "0111000", "0011000"], "#A9D6FF"),
     "clock": (["0011100", "0111110", "1110111", "1110011", "1110111", "0111110", "0011100"], "#8FD3C7"),
     "foot": (["0011000", "0111100", "0111100", "0011100", "0011000", "0110000", "1100000"], "#B7B7C9"),
-    "gamepad": (["0111110", "1111111", "1101011", "1111111", "0111110"], "#9B8CFF"),
+    "flag": (["0011000", "0111100", "0111100", "0011000", "0011000", "0011000", "0111000"], "#9B8CFF"),
     "trophy": (["1111111", "1111111", "0111110", "0011100", "0011100", "0011100", "0111110"], GOLD),
 }
 
@@ -105,8 +105,9 @@ class StatsWindow(tk.Toplevel):
             ("moon", "Sleep time", "sleep", fmt_time),
             ("clock", "Time together", "uptime", fmt_time),
             ("foot", "Distance", "distance", lambda v: f"{v / 40:.1f} m"),
-            ("gamepad", "Games played", "games", str),
-            ("trophy", "Best score", "best", str),
+            ("flag", "Holes played", "holes", str),
+            ("trophy", "Best hole", "best_hole",
+             lambda v: "—" if not v else f"{v} shot" + ("s" if v != 1 else "")),
         ]
         for idx, (icon, label, key, fmt) in enumerate(cards):
             x = 20 + (idx % 2) * 288
