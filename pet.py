@@ -1,25 +1,38 @@
 import math
+import queue
 import random
+import threading
 import time
 import tkinter as tk
 from tkinter import messagebox
 
-from autostart import autostart_enabled, set_autostart
-from golf import GolfFlag
+import sprites
+import updates as update_mod
+from achievements import ACHIEVEMENTS
+from achievements_window import AchievementsWindow
+from autostart import autostart_enabled, set_autostart, sync_autostart
+from cosmetics import GLASSES, HATS, draw_accessories
+from i18n import LANGUAGES, set_language, t
+from log import install_tk_handler, log_exception
+from looks_window import LooksWindow
 from platforms import (
+    acquire_single_instance,
     get_monitors,
     get_platforms,
     set_click_through,
     user32,
     virtual_bounds,
 )
-from sprites import CH, CW, H, KEY, OX, OY, PATTERNS, S, W
+from seasons import SeasonOverlay, resolve
+from sprites import KEY, PATTERNS, SIZES
 from stats_window import StatsWindow
 from storage import load_state, save_state
 from ui import (
     ACCENT,
+    BORDER,
+    FAINT,
     GOLD,
-    MUTED,
+    PANEL,
     TEXT,
     draw_grid,
     pet_grid,
@@ -27,24 +40,58 @@ from ui import (
     rotate_grid,
     round_rect,
 )
+from whats_new import WhatsNewWindow
 
 STAT_KEYS = (
-    "pets", "throws", "feeds", "holes", "best_hole", "golf_strokes",
+    "pets", "throws", "feeds", "dances", "walls", "rides", "renames", "dress",
     "sleep", "uptime", "distance",
 )
 CONFETTI = ("#F2545B", "#F2C14E", "#8FD3C7", "#9B8CFF", "#DA7756", "#FFFFFF")
+SAVE_EVERY = 120.0
+RIDE_MAX = 8.0
+VERSION = "1.3.0"
+
+S = W = H = CW = CH = OX = OY = 0
+
+
+def sync_sprite_size():
+    """Copy the current sprite metrics into this module's globals."""
+    global S, W, H, CW, CH, OX, OY
+    S, W, H, CW, CH, OX, OY = (
+        sprites.S, sprites.W, sprites.H,
+        sprites.CW, sprites.CH, sprites.OX, sprites.OY,
+    )
+
+
+sync_sprite_size()
 
 
 class Pet:
     def __init__(self):
         state = load_state()
+        sprites.set_size(state["size"])
+        sync_sprite_size()
+        self.language = state["language"]
+        set_language(self.language)
         self.name = state["name"]
         self.stats = {key: state[key] for key in STAT_KEYS}
+        self.achievements = dict(state["achievements"])
+        self.size_code = state["size"]
+        self.hat = state["hat"] if state["hat"] in {item["id"] for item in HATS} else ""
+        self.glasses = (
+            state["glasses"]
+            if state["glasses"] in {item["id"] for item in GLASSES}
+            else ""
+        )
+        self.streak = int(state["streak"])
+        self.streak_day = state["streak_day"]
+        self.update_streak()
 
         self.root = r = tk.Tk()
         r.overrideredirect(True)
-        r.attributes("-topmost", True, "-transparentcolor", KEY)
+        r.attributes("-transparentcolor", KEY)
         r.config(bg=KEY)
+        install_tk_handler(r)
         self.cv = tk.Canvas(r, width=CW, height=CH, bg=KEY, highlightthickness=0)
         self.cv.pack()
         self.cv.bind("<ButtonPress-1>", self.grab)
@@ -59,29 +106,29 @@ class Pet:
             pass
         self.me = user32.GetParent(r.winfo_id())
 
-        self.menu = tk.Menu(r, tearoff=0)
-        self.menu.add_command(label="Feed", command=self.feed)
-        self.menu.add_command(label="Dance", command=self.start_dance)
-        self.menu.add_command(label="Throw", command=self.launch)
-        self.menu.add_command(label="Desktop golf", command=self.toggle_golf)
-        self.golf_index = self.menu.index("end")
-        self.menu.add_command(label="Stats", command=self.open_stats)
-        self.menu.add_separator()
-        self.menu.add_command(label="Sleep / Wake", command=self.toggle_sleep)
-        self.topmost = tk.BooleanVar(value=True)
-        self.menu.add_checkbutton(
-            label="Always on top", variable=self.topmost, command=self.apply_topmost
-        )
+        self.topmost = tk.BooleanVar(value=bool(state["topmost"]))
+        r.attributes("-topmost", self.topmost.get())
         try:
             enabled = autostart_enabled()
         except OSError:
             enabled = False
         self.autostart = tk.BooleanVar(value=enabled)
-        self.menu.add_checkbutton(
-            label="Autostart", variable=self.autostart, command=self.toggle_autostart
-        )
-        self.menu.add_separator()
-        self.menu.add_command(label="Exit", command=self.quit)
+        self.language_var = tk.StringVar(value=self.language)
+        self.size_var = tk.StringVar(value=self.size_code)
+        self.season_var = tk.StringVar(value=state["season"])
+        self.updates_var = tk.BooleanVar(value=bool(state["updates"]))
+        self.last_version = state["last_version"]
+        self.update_version = ""
+        self.update_url = ""
+        self.update_checking = False
+        self.update_checked = False
+        self.update_results = queue.Queue()
+        self.menu = None
+        self.build_menu()
+        try:
+            sync_autostart()
+        except OSError:
+            pass
 
         self.monitors = get_monitors()
         bounds = virtual_bounds(self.monitors)
@@ -89,6 +136,7 @@ class Pet:
         self.y = max(float(bounds[1] + H), min(float(state["y"]), float(bounds[3])))
 
         self.vx = self.vy = 0.0
+        self.k = 1.0
         self.dir = 1
         self.on = None
         self.wall = None
@@ -96,9 +144,6 @@ class Pet:
         self.wall_dir = 1
         self.wall_idle = 0
         self.dragging = False
-        self.aiming = False
-        self.aim_start = None
-        self.aim_now = None
         self.moved = False
         self.press = (0, 0)
         self.motion = (0.0, 0.0, 0.0)
@@ -118,13 +163,15 @@ class Pet:
         self.last_pet_at = 0.0
         self.snack = None
         self.stats_win = None
+        self.achievements_win = None
+        self.looks_win = None
+        self.news_win = None
+        self.season_overlay = None
         self.last_time = time.perf_counter()
         self.ride_sx = self.ride_sy = 0.0
         self.ride_vx = self.ride_vy = 0.0
-        self.lean = 0.0
+        self.ride_last_at = 0.0
         self.alert_until = 0
-        self.golf = None
-        self.flag = None
         self.plats = {}
         self.edge_walls = {}
         self.plat_prev = {}
@@ -132,7 +179,141 @@ class Pet:
         self.plats_at = 0.0
         self.monitors_at = time.perf_counter()
         self.ignore = {self.me}
+        self.pet_sig = None
+        self.toast = None
+        self.toast_queue = []
+        self.next_save = time.perf_counter() + SAVE_EVERY
+        self.alive = True
         self.refresh_platforms(force=True)
+        self.root.after(2500, self.startup_tasks)
+
+    # ------------------------------------------------------------------ setup
+
+    def startup_tasks(self):
+        if not self.alive:
+            return
+        if self.season_var.get() != "off":
+            self.apply_season()
+        if self.updates_var.get():
+            self.check_updates(False)
+        if self.last_version and self.last_version != VERSION:
+            self.show_whats_new()
+        self.last_version = VERSION
+
+    def update_streak(self):
+        today = time.strftime("%Y-%m-%d")
+        if self.streak_day == today:
+            return
+        yesterday = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400))
+        self.streak = self.streak + 1 if self.streak_day == yesterday else 1
+        self.streak_day = today
+
+    def build_menu(self):
+        if self.menu is not None:
+            try:
+                self.menu.destroy()
+            except tk.TclError:
+                pass
+        menu = tk.Menu(
+            self.root, tearoff=0, bg=PANEL, fg=TEXT,
+            activebackground=ACCENT, activeforeground="#ffffff",
+            disabledforeground=FAINT, bd=0, relief="flat",
+            activeborderwidth=0, selectcolor=ACCENT,
+            font=("Segoe UI", 9),
+        )
+
+        def submenu():
+            return tk.Menu(
+                menu, tearoff=0, bg=PANEL, fg=TEXT,
+                activebackground=ACCENT, activeforeground="#ffffff",
+                disabledforeground=FAINT, bd=0, relief="flat",
+                activeborderwidth=0, selectcolor=ACCENT,
+                font=("Segoe UI", 9),
+            )
+        menu.add_command(label=t("menu.feed"), command=self.feed)
+        menu.add_command(label=t("menu.dance"), command=self.start_dance)
+        menu.add_command(label=t("menu.throw"), command=self.launch)
+        menu.add_command(label=t("menu.stats"), command=self.open_stats)
+        menu.add_command(label=t("menu.achievements"), command=self.open_achievements)
+        menu.add_command(label=t("menu.looks"), command=self.open_looks)
+        menu.add_separator()
+        menu.add_command(label=t("menu.sleep"), command=self.toggle_sleep)
+        menu.add_checkbutton(
+            label=t("menu.topmost"), variable=self.topmost, command=self.apply_topmost
+        )
+        menu.add_checkbutton(
+            label=t("menu.autostart"), variable=self.autostart,
+            command=self.toggle_autostart,
+        )
+        size = submenu()
+        for code, key in (("s", "menu.size_s"), ("m", "menu.size_m"),
+                          ("l", "menu.size_l")):
+            size.add_radiobutton(
+                label=t(key), value=code, variable=self.size_var,
+                command=self.change_size,
+            )
+        menu.add_cascade(label=t("menu.size"), menu=size)
+        season = submenu()
+        for code, key in (
+            ("off", "menu.season_off"), ("auto", "menu.season_auto"),
+            ("winter", "menu.season_winter"), ("spring", "menu.season_spring"),
+            ("summer", "menu.season_summer"), ("autumn", "menu.season_autumn"),
+        ):
+            season.add_radiobutton(
+                label=t(key), value=code, variable=self.season_var,
+                command=self.change_season,
+            )
+        menu.add_cascade(label=t("menu.seasons"), menu=season)
+        menu.add_separator()
+        menu.add_command(label=t("menu.whats_new"), command=self.show_whats_new)
+        menu.add_checkbutton(
+            label=t("menu.update_notify"), variable=self.updates_var,
+            command=self.toggle_updates,
+        )
+        menu.add_command(label=t("menu.check_updates"),
+                         command=lambda: self.check_updates(True))
+        if self.update_version:
+            menu.add_command(
+                label=t("menu.update_ready", version=self.update_version),
+                command=self.open_release,
+            )
+        menu.add_separator()
+        lang = submenu()
+        for code, label in LANGUAGES:
+            lang.add_radiobutton(
+                label=label, value=code, variable=self.language_var,
+                command=self.change_language,
+            )
+        menu.add_cascade(label=t("menu.language"), menu=lang)
+        menu.add_separator()
+        menu.add_command(label=t("menu.exit"), command=self.quit)
+        self.menu = menu
+
+    def change_language(self):
+        code = self.language_var.get()
+        if code == self.language:
+            return
+        self.language = code
+        set_language(code)
+        self.save()
+        self.close_info_windows()
+        self.root.after(20, self.rebuild_menu_safe)
+
+    def rebuild_menu_safe(self):
+        try:
+            if self.alive:
+                self.build_menu()
+        except tk.TclError:
+            pass
+
+    def close_info_windows(self):
+        for win in (self.stats_win, self.achievements_win, self.looks_win,
+                    self.news_win):
+            if win is not None:
+                try:
+                    win.destroy()
+                except tk.TclError:
+                    pass
 
     def run(self):
         self.tick()
@@ -141,25 +322,38 @@ class Pet:
     def save(self):
         data = dict(self.stats)
         data["name"] = self.name
+        data["language"] = self.language
+        data["topmost"] = bool(self.topmost.get())
+        data["size"] = self.size_code
+        data["season"] = self.season_var.get()
+        data["hat"] = self.hat
+        data["glasses"] = self.glasses
+        data["updates"] = bool(self.updates_var.get())
+        data["last_version"] = self.last_version
+        data["streak"] = self.streak
+        data["streak_day"] = self.streak_day
+        data["achievements"] = dict(self.achievements)
         data["x"] = self.x
         data["y"] = self.y
         save_state(data)
 
     def rename(self, name):
-        name = name.strip()
-        if not name:
+        name = name.strip()[:24]
+        if not name or name == self.name:
             return
-        self.name = name[:20]
+        self.name = name
+        self.stats["renames"] += 1
         self.save()
 
     def level_info(self):
-        bonus = max(0, 12 - self.stats["best_hole"]) if self.stats["best_hole"] else 0
         xp = (
             self.stats["pets"] * 2
             + self.stats["throws"] * 5
             + self.stats["feeds"] * 4
-            + self.stats["holes"] * 30
-            + bonus * 4
+            + self.stats["dances"] * 3
+            + self.stats["walls"] * 6
+            + self.stats["rides"] * 4
+            + self.stats["renames"] * 5
         )
         level = int(math.sqrt(xp / 60)) + 1
         base = 60 * (level - 1) ** 2
@@ -175,12 +369,12 @@ class Pet:
             "xp": xp,
             "next_xp": nxt,
             "progress": progress,
+            "streak": self.streak,
+            "achievements": dict(self.achievements),
             **self.stats,
         }
 
-    def wake(self):
-        self.last_action = self.t
-        self.asleep = False
+    # ------------------------------------------------------------- geometry
 
     def body_rect(self, visual=True):
         rx = self.ride_sx if visual else 0.0
@@ -201,6 +395,18 @@ class Pet:
                 return OX + H + 8, y
             return OX - 8, y
         return OX + W / 2 + 12, OY - 2
+
+    def monitor_index(self, cx):
+        best = None
+        for idx, (ml, mt, mr, mb) in enumerate(self.monitors):
+            if ml <= cx <= mr:
+                return idx
+            distance = min(abs(cx - ml), abs(cx - mr))
+            if best is None or distance < best[0]:
+                best = (distance, idx)
+        return best[1] if best else 0
+
+    # ------------------------------------------------------------- effects
 
     def spawn(self, kind, n=1, x=None, y=None, up=1.0, spread=18):
         bx, by = self.body_center_local()
@@ -247,12 +453,19 @@ class Pet:
             })
 
     def update_fx(self):
+        k = self.k
         for f in self.fx:
-            f["x"] += f["vx"]
-            f["y"] += f["vy"]
-            f["vy"] += f.get("grav", 0.05)
+            f["x"] += f["vx"] * k
+            f["y"] += f["vy"] * k
+            f["vy"] += f.get("grav", 0.05) * k
             f["life"] -= 1
         self.fx = [f for f in self.fx if f["life"] > 0]
+
+    # ------------------------------------------------------------ behaviour
+
+    def wake(self):
+        self.last_action = self.t
+        self.asleep = False
 
     def pet_me(self):
         self.wake()
@@ -262,9 +475,10 @@ class Pet:
 
     def start_dance(self, event=None):
         self.wake()
-        if self.dragging or self.aiming or self.wall is not None or self.on is None:
+        if self.dragging or self.wall is not None or self.on is None:
             return
         self.dance_until = self.t + 110
+        self.stats["dances"] += 1
         self.spawn_at_head("heart", 3)
 
     def feed(self):
@@ -277,8 +491,8 @@ class Pet:
         if self.snack is None:
             return
         snack = self.snack
-        snack["vy"] = min(snack["vy"] + 1.2, 16)
-        snack["y"] += snack["vy"]
+        snack["vy"] = min(snack["vy"] + 1.2 * self.k, 16)
+        snack["y"] += snack["vy"] * self.k
         if snack["y"] >= OY + 8:
             self.snack = None
             self.stats["feeds"] += 1
@@ -293,9 +507,6 @@ class Pet:
         self.vx = random.uniform(-5, 5)
         self.vy = -random.uniform(17, 23)
         self.stats["throws"] += 1
-        if self.golf is not None and not self.golf["holed"]:
-            self.golf["strokes"] += 1
-            self.golf["shot"] = True
 
     def toggle_sleep(self):
         if self.asleep:
@@ -307,13 +518,17 @@ class Pet:
 
     def apply_topmost(self):
         self.root.attributes("-topmost", self.topmost.get())
+        self.save()
 
     def toggle_autostart(self):
         try:
             set_autostart(self.autostart.get())
         except OSError as error:
             self.autostart.set(not self.autostart.get())
-            messagebox.showerror("Autostart", f"Could not change autostart:\n{error}")
+            messagebox.showerror(
+                t("autostart.error_title"),
+                t("autostart.error_body", error=error),
+            )
 
     def open_stats(self):
         self.wake()
@@ -326,6 +541,164 @@ class Pet:
         except tk.TclError:
             pass
         self.stats_win = StatsWindow(self)
+
+    def open_achievements(self):
+        self.wake()
+        try:
+            if (self.achievements_win is not None
+                    and self.achievements_win.winfo_exists()):
+                self.achievements_win.deiconify()
+                self.achievements_win.lift()
+                self.achievements_win.focus_force()
+                return
+        except tk.TclError:
+            pass
+        self.achievements_win = AchievementsWindow(self)
+
+    def open_looks(self):
+        self.wake()
+        try:
+            if self.looks_win is not None and self.looks_win.winfo_exists():
+                self.looks_win.deiconify()
+                self.looks_win.lift()
+                self.looks_win.focus_force()
+                return
+        except tk.TclError:
+            pass
+        self.looks_win = LooksWindow(self)
+
+    # ------------------------------------------------------------- appearance
+
+    def change_size(self):
+        code = self.size_var.get()
+        if code not in SIZES or code == self.size_code:
+            return
+        self.size_code = code
+        sprites.set_size(code)
+        sync_sprite_size()
+        if self.wall is not None:
+            self.detach_wall(push=False)
+        self.cv.config(width=CW, height=CH)
+        self.pet_sig = None
+        if self.on is not None and self.on in self.plats:
+            self.y = self.plats[self.on][1]
+        bounds = virtual_bounds(self.monitors)
+        self.x = max(float(bounds[0]), min(self.x, float(bounds[2] - W)))
+        self.y = max(float(bounds[1] + H), min(self.y, float(bounds[3])))
+        self.save()
+        self.place()
+
+    def change_season(self):
+        self.apply_season()
+        self.save()
+
+    def apply_season(self):
+        if self.season_overlay is not None:
+            self.ignore.discard(self.season_overlay.hwnd)
+            self.season_overlay.close()
+            self.season_overlay = None
+        season = resolve(self.season_var.get())
+        if season is None:
+            return
+        try:
+            self.season_overlay = SeasonOverlay(self.root, season)
+        except tk.TclError:
+            self.season_overlay = None
+            return
+        self.ignore.add(self.season_overlay.hwnd)
+
+    # ---------------------------------------------------------------- updates
+
+    def toggle_updates(self):
+        self.save()
+        if self.updates_var.get() and not self.update_checked:
+            self.check_updates(False)
+
+    def check_updates(self, manual=False):
+        if self.update_checking:
+            return
+        self.update_checking = True
+        self.update_checked = True
+        threading.Thread(target=self._fetch_update, args=(manual,),
+                         daemon=True).start()
+
+    def _fetch_update(self, manual):
+        try:
+            version, url = update_mod.fetch_latest()
+        except Exception:
+            version, url = "", ""
+        self.update_results.put((version, url, manual))
+
+    def poll_updates(self):
+        while True:
+            try:
+                version, url, manual = self.update_results.get_nowait()
+            except queue.Empty:
+                return
+            self.finish_update(version, url, manual)
+
+    def finish_update(self, version, url, manual):
+        self.update_checking = False
+        if version and update_mod.is_newer(version, VERSION):
+            self.update_version = version
+            self.update_url = url or update_mod.RELEASES_PAGE
+            self.build_menu()
+            if manual:
+                messagebox.showinfo(
+                    t("updates.title"),
+                    t("updates.available", version=version),
+                )
+            else:
+                self.toast_queue.append(t("updates.toast", version=version))
+            self.save()
+        elif manual:
+            if version:
+                messagebox.showinfo(t("updates.title"), t("updates.latest"))
+            else:
+                messagebox.showwarning(t("updates.title"), t("updates.error"))
+
+    def open_release(self):
+        update_mod.open_url(self.update_url or update_mod.RELEASES_PAGE)
+
+    def show_whats_new(self):
+        try:
+            if self.news_win is not None and self.news_win.winfo_exists():
+                self.news_win.deiconify()
+                self.news_win.lift()
+                self.news_win.focus_force()
+                return
+        except tk.TclError:
+            pass
+        self.news_win = WhatsNewWindow(self, self.update_version or VERSION)
+        self.news_win.bind("<Destroy>", self.on_news_destroy, add="+")
+
+    def on_news_destroy(self, event):
+        if event.widget is self.news_win:
+            self.news_win = None
+
+    def check_achievements(self):
+        unlocked = False
+        for ach in ACHIEVEMENTS:
+            aid = ach["id"]
+            if aid in self.achievements:
+                continue
+            try:
+                value = ach["value"](self)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if value >= ach["target"]:
+                self.achievements[aid] = time.strftime("%Y-%m-%d")
+                self.toast_queue.append(t(f"ach.{aid}.name"))
+                unlocked = True
+        if unlocked:
+            self.save()
+            self.spawn("confetti", 16, up=1.4, spread=40)
+
+    def update_toast(self):
+        if self.toast is not None and self.t >= self.toast["until"]:
+            self.toast = None
+        if self.toast is None and self.toast_queue:
+            self.toast = {"text": self.toast_queue.pop(0), "until": self.t + 140}
 
     def show_menu(self, e):
         self.wake()
@@ -347,16 +720,22 @@ class Pet:
         )
 
     def quit(self):
-        if self.flag is not None:
-            self.ignore.discard(self.flag.hwnd)
-            self.flag.destroy()
-            self.flag = None
+        self.alive = False
         self.save()
-        self.root.destroy()
+        if self.season_overlay is not None:
+            self.season_overlay.close()
+            self.season_overlay = None
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
+
+    # ------------------------------------------------------------- platforms
 
     def refresh_platforms(self, force=False):
         now = time.perf_counter()
-        if not force and now - self.plats_at < 0.12:
+        interval = 0.5 if self.asleep else 0.12
+        if not force and now - self.plats_at < interval:
             return
         self.plats_at = now
         if force or now - self.monitors_at > 2.0:
@@ -385,6 +764,7 @@ class Pet:
         self.plats = plats
 
     def update_ride(self):
+        k = self.k
         if self.on is not None:
             delta = self.plat_delta.pop(self.on, None)
             if delta:
@@ -393,17 +773,22 @@ class Pet:
                 self.y += dy
                 self.ride_sx -= dx
                 self.ride_sy -= dy
+                if abs(dx) + abs(dy) >= 1:
+                    now = time.perf_counter()
+                    if now - self.ride_last_at > 2.0:
+                        self.stats["rides"] += 1
+                        self.ride_last_at = now
                 if abs(dx) > 5 or abs(dy) > 5:
-                    self.spawn_wind(-dx, -dy)
-        self.ride_vx += -self.ride_sx * 0.28
-        self.ride_vy += -self.ride_sy * 0.28
-        self.ride_vx *= 0.74
-        self.ride_vy *= 0.74
-        self.ride_sx += self.ride_vx
-        self.ride_sy += self.ride_vy
-        self.ride_sx = max(-36.0, min(36.0, self.ride_sx))
-        self.ride_sy = max(-36.0, min(36.0, self.ride_sy))
-        self.lean = max(-1.6, min(1.6, self.ride_vx * 0.14))
+                    self.spawn_wind(dx, dy)
+        self.ride_vx += -self.ride_sx * 0.28 * k
+        self.ride_vy += -self.ride_sy * 0.28 * k
+        damping = 0.74 ** k
+        self.ride_vx *= damping
+        self.ride_vy *= damping
+        self.ride_sx += self.ride_vx * k
+        self.ride_sy += self.ride_vy * k
+        self.ride_sx = max(-RIDE_MAX, min(RIDE_MAX, self.ride_sx))
+        self.ride_sy = max(-RIDE_MAX, min(RIDE_MAX, self.ride_sy))
 
     def update_look(self):
         try:
@@ -427,7 +812,7 @@ class Pet:
     def try_attach_wall(self, plats, prev_x):
         if self.on is not None or self.wall is not None or self.dragging:
             return False
-        if self.wall_cool > 0 or self.golf is not None:
+        if self.wall_cool > 0:
             return False
         bounds = virtual_bounds(self.monitors)
         surfaces = [(key, rect, False) for key, rect in plats.items()
@@ -483,8 +868,8 @@ class Pet:
         self.wall_cool = 0
         self.ride_sx = self.ride_sy = 0.0
         self.ride_vx = self.ride_vy = 0.0
-        self.lean = 0.0
         self.dance_until = 0
+        self.stats["walls"] += 1
 
     def detach_wall(self, push):
         wall = self.wall
@@ -537,7 +922,7 @@ class Pet:
         if move and self.wall_idle > 0:
             self.wall_idle -= 1
         elif move:
-            self.y += self.wall_dir * 2.6
+            self.y += self.wall_dir * 2.6 * self.k
             if random.random() < 0.008:
                 self.wall_idle = random.randint(15, 45)
             if random.random() < 0.012:
@@ -547,221 +932,9 @@ class Pet:
         elif self.y >= b - 1:
             self.detach_wall(push=True)
 
-    def toggle_golf(self):
-        if self.golf is not None:
-            self.end_golf()
-        else:
-            self.start_golf()
+    # ------------------------------------------------------------- drawing
 
-    def start_golf(self):
-        self.wake()
-        if self.wall is not None:
-            self.detach_wall(push=False)
-        self.refresh_platforms(force=True)
-        self.golf = {
-            "hole": 1, "strokes": 0, "shot": False,
-            "holed": False, "wait": 0, "target": None,
-        }
-        self.flag = GolfFlag(self)
-        self.ignore.add(self.flag.hwnd)
-        self.pick_hole()
-        self.menu.entryconfigure(self.golf_index, label="End golf")
-        self.root.lift()
-
-    def end_golf(self):
-        if self.flag is not None:
-            self.ignore.discard(self.flag.hwnd)
-            self.flag.destroy()
-            self.flag = None
-        self.golf = None
-        self.aiming = False
-        self.aim_start = self.aim_now = None
-        self.menu.entryconfigure(self.golf_index, label="Desktop golf")
-        self.save()
-
-    def pick_hole(self):
-        if self.golf is None:
-            return
-        cx = self.x + W / 2
-        window_candidates = []
-        ground_candidates = []
-        for key, rect in self.plats.items():
-            l, t, r, b = rect
-            if isinstance(key, tuple):
-                if r - l < 320:
-                    continue
-                fx = random.randint(int(l) + 90, int(r) - 90)
-                fy = t - 8
-                dist = abs(fx - cx) + abs(fy - self.y)
-                if dist < 220:
-                    continue
-                ground_candidates.append((dist, key, fx, fy))
-            else:
-                if r - l < 240 or t < 130 or b - t < 160:
-                    continue
-                fx = random.randint(int(l) + 50, int(r) - 50)
-                fy = t
-                dist = abs(fx - cx) + abs(fy - self.y)
-                if dist < 220:
-                    continue
-                window_candidates.append((dist, key, fx, fy))
-        candidates = window_candidates
-        if ground_candidates and (not window_candidates or random.random() < 0.3):
-            candidates = ground_candidates
-        if not candidates:
-            grounds = [(k, v) for k, v in self.plats.items()
-                       if isinstance(k, tuple) and v[2] - v[0] >= 320]
-            if grounds:
-                key, (l, t, r, b) = max(
-                    grounds, key=lambda kv: abs((kv[1][0] + kv[1][2]) / 2 - cx)
-                )
-                candidates.append((0, key, int((l + r) / 2), t - 8))
-        if not candidates:
-            return
-        candidates.sort(key=lambda c: c[0])
-        dist, key, fx, fy = random.choice(candidates[:min(5, len(candidates))])
-        off = fx - self.plats[key][0]
-        self.golf["target"] = {
-            "hwnd": key, "off": off, "fx": fx, "fy": fy,
-            "ground": isinstance(key, tuple),
-        }
-        self.golf["shot"] = False
-        self.golf["holed"] = False
-        self.golf["wait"] = 0
-        self.flag.set_target(fx, fy)
-
-    def update_golf(self):
-        if self.golf is None:
-            return
-        g = self.golf
-        if g["wait"] > 0:
-            g["wait"] -= 1
-            if g["wait"] == 0:
-                g["hole"] += 1
-                g["strokes"] = 0
-                self.pick_hole()
-            return
-        target = g["target"]
-        if target is None:
-            self.pick_hole()
-            return
-        rect = self.plats.get(target["hwnd"])
-        if rect is None:
-            self.pick_hole()
-            return
-        l, t, r, b = rect
-        target["fx"] = l + target["off"]
-        target["fy"] = (t - 8) if target.get("ground") else t
-        if self.flag is not None:
-            self.flag.set_target(target["fx"], target["fy"])
-        if (g["shot"] and not self.aiming and self.on is not None
-                and abs(self.vx) < 0.1 and abs(self.vy) < 0.1):
-            g["shot"] = False
-            if (self.on == target["hwnd"]
-                    and abs((self.x + W / 2) - target["fx"]) <= 50):
-                self.hole_in()
-
-    def hole_in(self):
-        g = self.golf
-        if g is None or g["holed"]:
-            return
-        g["holed"] = True
-        g["wait"] = 100
-        strokes = g["strokes"]
-        self.stats["holes"] += 1
-        self.stats["golf_strokes"] += strokes
-        if self.stats["best_hole"] == 0 or strokes < self.stats["best_hole"]:
-            self.stats["best_hole"] = strokes
-        self.save()
-        self.spawn("confetti", 26, up=1.6, spread=60)
-        self.spawn_at_head("heart", 6)
-        self.dance_until = self.t + 70
-
-    def aim_vector(self):
-        if self.aim_start is None or self.aim_now is None:
-            return 0.0, 0.0
-        return (
-            self.aim_now[0] - self.aim_start[0],
-            self.aim_now[1] - self.aim_start[1],
-        )
-
-    def aim_power(self):
-        dx, dy = self.aim_vector()
-        return min(math.hypot(dx, dy), 220.0)
-
-    def grab(self, e):
-        if self.golf is not None:
-            self.wake()
-            if self.golf["shot"] or self.golf["holed"] or self.golf["wait"] > 0:
-                return
-            self.aiming = True
-            self.aim_start = (e.x_root, e.y_root)
-            self.aim_now = self.aim_start
-            self.dance_until = 0
-            return
-        self.press = (e.x_root, e.y_root)
-        self.motion = (e.x_root, e.y_root, time.time())
-        self.tvx = self.tvy = 0.0
-        self.moved = False
-        self.dragging = True
-        self.dance_until = 0
-        self.vx = self.vy = 0.0
-        self.wake()
-
-    def drag(self, e):
-        if self.aiming:
-            self.aim_now = (e.x_root, e.y_root)
-            return
-        if not self.moved:
-            if abs(e.x_root - self.press[0]) < 5 and abs(e.y_root - self.press[1]) < 5:
-                return
-            self.moved = True
-            self.on = None
-            if self.wall is not None:
-                self.wall = None
-                self.wall_cool = 10
-        self.x = e.x_root - W / 2
-        self.y = e.y_root + H / 2
-        now = time.time()
-        px, py, pt = self.motion
-        dt = max(now - pt, 0.001)
-        self.tvx = max(-35, min(35, (e.x_root - px) / dt * 0.03))
-        self.tvy = max(-35, min(35, (e.y_root - py) / dt * 0.03))
-        self.motion = (e.x_root, e.y_root, now)
-        self.last_action = self.t
-
-    def release(self, e):
-        if self.aiming:
-            self.aiming = False
-            dx, dy = self.aim_vector()
-            power = math.hypot(dx, dy)
-            self.aim_start = self.aim_now = None
-            if power < 12:
-                return
-            power = min(power, 220.0)
-            ux, uy = dx / math.hypot(dx, dy), dy / math.hypot(dx, dy)
-            speed = power * 0.26
-            self.vx = ux * speed
-            self.vy = uy * speed
-            self.on = None
-            self.wall = None
-            self.dance_until = 0
-            self.golf["strokes"] += 1
-            self.golf["shot"] = True
-            self.golf["holed"] = False
-            self.stats["throws"] += 1
-            return
-        self.dragging = False
-        if not self.moved:
-            self.wake()
-            return
-        self.on = None
-        self.wall = None
-        self.vx, self.vy = self.tvx, self.tvy
-        if abs(self.vx) + abs(self.vy) > 1.5:
-            self.stats["throws"] += 1
-
-    def draw_pattern(self, kind, x, y, color=None):
+    def draw_pattern(self, kind, x, y, color=None, tags=()):
         pat, base, p = PATTERNS[kind]
         if color is None:
             color = base
@@ -773,111 +946,135 @@ class Pet:
                     self.cv.create_rectangle(
                         x0 + i * p, y0 + j * p,
                         x0 + (i + 1) * p, y0 + (j + 1) * p,
-                        fill=color, outline="",
+                        fill=color, outline="", tags=tags,
                     )
 
     def draw_fx(self, f):
-        self.draw_pattern(f["kind"], f["x"], f["y"], f.get("color"))
+        self.draw_pattern(f["kind"], f["x"], f["y"], f.get("color"), tags=("fx",))
 
-    def draw_arms(self, ox, oy, phase):
+    def draw_arms(self, ox, oy, phase, tags=()):
         up = (1, 2)
         down = (3, 4)
         left = up if phase == 0 else down
         right = down if phase == 0 else up
         for col, rows in ((0, left), (11, right)):
             for j in rows:
-                sh = int(round(self.lean * (j - 3.5))) if self.lean else 0
                 self.cv.create_rectangle(
-                    ox + (col + sh) * S, oy + j * S,
-                    ox + (col + sh + 1) * S, oy + (j + 1) * S,
-                    fill="#DA7756", outline="",
+                    ox + col * S, oy + j * S,
+                    ox + (col + 1) * S, oy + (j + 1) * S,
+                    fill="#DA7756", outline="", tags=tags,
                 )
 
     def draw(self, frame, dancing=False):
         cv = self.cv
-        cv.delete("all")
         hop = -abs((self.t // 4) % 6 - 3) * 2 if dancing else 0
         ox, oy = OX, OY + hop
-        grid = pet_grid(frame, self.look, self.look_y, self.asleep)
-        skip = {(0, 2), (0, 3), (11, 2), (11, 3)} if dancing else set()
-        draw_grid(cv, grid, ox, oy, S, skip=skip, shear=self.lean)
-        if dancing:
-            self.draw_arms(ox, oy, (self.t // 5) % 2)
+        arm_phase = (self.t // 5) % 2 if dancing else 0
+        sig = ("ground", frame, self.look, self.look_y, self.asleep, dancing,
+               hop, arm_phase, self.hat, self.glasses, S)
+        if sig != self.pet_sig:
+            cv.delete("pet")
+            grid = pet_grid(frame, self.look, self.look_y, self.asleep)
+            skip = {(0, 2), (0, 3), (11, 2), (11, 3)} if dancing else set()
+            draw_grid(cv, grid, ox, oy, S, skip=skip, tags=("pet",))
+            if dancing:
+                self.draw_arms(ox, oy, arm_phase, tags=("pet",))
+            draw_accessories(cv, self.hat, self.glasses, ox, oy, S,
+                             self.look, self.look_y, tags=("pet",))
+            self.pet_sig = sig
+            cv.tag_lower("pet")
+        cv.delete("snack")
         if self.snack is not None:
             x, y = self.snack["x"], self.snack["y"]
-            cv.create_rectangle(x - 9, y - 9, x + 9, y + 9, fill="#C98A4B", outline="")
-            cv.create_rectangle(x - 5, y - 5, x - 2, y - 2, fill="#5A3A1E", outline="")
-            cv.create_rectangle(x + 2, y + 2, x + 5, y + 5, fill="#5A3A1E", outline="")
+            cv.create_rectangle(x - 9, y - 9, x + 9, y + 9, fill="#C98A4B",
+                                outline="", tags=("snack",))
+            cv.create_rectangle(x - 5, y - 5, x - 2, y - 2, fill="#5A3A1E",
+                                outline="", tags=("snack",))
+            cv.create_rectangle(x + 2, y + 2, x + 5, y + 5, fill="#5A3A1E",
+                                outline="", tags=("snack",))
+        cv.delete("fx")
         for f in self.fx:
             self.draw_fx(f)
+        cv.delete("alert")
         if self.t < self.alert_until:
             hx, hy = self.head_local()
-            self.draw_pattern("alert", hx, hy - 16)
-        if self.golf is not None:
-            self.draw_golf_hud()
+            self.draw_pattern("alert", hx, hy - 16, tags=("alert",))
+        self.draw_toast()
 
     def draw_wall(self, frame):
         cv = self.cv
-        cv.delete("all")
+        side = self.wall["side"] if self.wall else None
+        sig = ("wall", frame, self.look, self.look_y, self.asleep, side,
+               self.hat, self.glasses, S)
         grid = pet_grid(frame, self.look, self.look_y, self.asleep)
-        rotated = rotate_grid(grid, self.wall["side"] == "right")
-        draw_grid(cv, rotated, OX, OY + H - W, S)
+        rotated = rotate_grid(grid, side == "right")
+        if sig != self.pet_sig:
+            cv.delete("pet")
+            draw_grid(cv, rotated, OX, OY + H - W, S, tags=("pet",))
+            draw_accessories(cv, self.hat, self.glasses, OX, OY + H - W, S,
+                             self.look, self.look_y, tags=("pet",),
+                             clockwise=side == "right")
+            self.pet_sig = sig
+            cv.tag_lower("pet")
+        cv.delete("snack")
+        cv.delete("fx")
         for f in self.fx:
             self.draw_fx(f)
+        cv.delete("alert")
         if self.t < self.alert_until:
             hx, hy = self.head_local()
-            self.draw_pattern("alert", hx, hy - 16)
+            self.draw_pattern("alert", hx, hy - 16, tags=("alert",))
+        self.draw_toast()
 
-    def draw_golf_hud(self):
+    def draw_toast(self):
         cv = self.cv
-        g = self.golf
-        round_rect(cv, 40, 6, CW - 40, 64, 10, "#12121b")
-        cv.create_text(CW / 2, 13, text=f"HOLE {g['hole']}", fill=GOLD,
-                       font=("Segoe UI", 9, "bold"), anchor="n")
-        cv.create_text(CW / 2, 29, text=f"STROKES {g['strokes']}", fill=TEXT,
-                       font=("Segoe UI", 9, "bold"), anchor="n")
-        target = g["target"]
-        if g["holed"]:
-            cv.create_text(CW / 2, 45, text="IN!", fill=GOLD,
-                           font=("Segoe UI", 9, "bold"), anchor="n")
-        elif target is not None:
-            dist = math.hypot((self.x + W / 2) - target["fx"], self.y - target["fy"])
-            cv.create_text(CW / 2, 45, text=f"{int(dist)} px", fill=MUTED,
-                           font=("Segoe UI", 8), anchor="n")
-        if self.aiming:
-            power = self.aim_power()
-            round_rect(cv, 52, 70, CW - 52, 80, 5, "#2b2b3d")
-            width = int((CW - 104) * min(power / 220.0, 1.0))
-            if width > 2:
-                round_rect(cv, 52, 70, 52 + width, 80, 5, ACCENT)
-            ax, ay = self.body_center_local()
-            dx, dy = self.aim_vector()
-            length = math.hypot(dx, dy)
-            if length > 1:
-                ux, uy = dx / length, dy / length
-                reach = 28 + min(length, 220) * 0.35
-                cv.create_line(ax, ay, ax + ux * reach, ay + uy * reach,
-                               fill=ACCENT, width=2, dash=(4, 4), arrow="last")
+        cv.delete("toast")
+        if self.toast is None:
+            return
+        round_rect(cv, 8, 6, CW - 8, 62, 14, PANEL, outline=BORDER, width=1,
+                   tags=("toast",))
+        cv.create_text(CW / 2, 19, text=t("toast.title"), fill=GOLD,
+                       font=("Segoe UI", 8, "bold"), tags=("toast",))
+        cv.create_text(CW / 2, 39, text=self.toast["text"], fill=TEXT,
+                       font=("Segoe UI", 11, "bold"), tags=("toast",),
+                       width=CW - 24)
+
+    # ------------------------------------------------------------------ loop
 
     def tick(self):
+        try:
+            self._tick()
+        except Exception:
+            log_exception()
+        if self.alive:
+            try:
+                self.root.after(30, self.tick)
+            except tk.TclError:
+                pass
+
+    def _tick(self):
         now = time.perf_counter()
-        dt = min(now - self.last_time, 0.2)
+        raw = max(now - self.last_time, 0.0)
         self.last_time = now
+        self.k = min(max(min(raw, 0.2) / 0.033, 0.2), 3.0)
         self.t += 1
-        self.stats["uptime"] += dt
+        active = min(raw, 1.0)
+        self.stats["uptime"] += active
         if self.asleep:
-            self.stats["sleep"] += dt
-        if self.t % 600 == 0:
+            self.stats["sleep"] += active
+        if now >= self.next_save:
             self.save()
+            self.next_save = now + SAVE_EVERY
         if self.wall_cool > 0:
             self.wall_cool -= 1
-
+        self.update_toast()
+        self.poll_updates()
+        if self.t % 30 == 0:
+            self.check_achievements()
         self.refresh_platforms()
         self.update_fx()
         self.update_snack()
         self.update_ride()
-        if self.golf is not None:
-            self.update_golf()
         self.update_look()
 
         body = self.body_rect()
@@ -888,13 +1085,12 @@ class Pet:
         over = body[0] - 8 <= mx <= body[2] + 8 and body[1] - 8 <= my <= body[3] + 4
         if over and self.asleep:
             self.wake()
-        if (not self.dragging and not self.aiming and not self.asleep
+        if (not self.dragging and not self.asleep
                 and (self.on is not None or self.wall is not None)
-                and self.golf is None
                 and self.t - self.last_action > self.sleep_after):
             self.asleep = True
             self.spawn_at_head("z", 2)
-        if over and not self.dragging and not self.asleep and not self.aiming:
+        if over and not self.dragging and not self.asleep:
             if self.last_mouse is not None:
                 px, py = self.last_mouse
                 d = abs(mx - px) + abs(my - py)
@@ -903,6 +1099,8 @@ class Pet:
             if self.stroke >= 60 and now - self.last_pet_at > 0.2:
                 self.stroke = 0.0
                 self.pet_me()
+        else:
+            self.stroke = 0.0
         self.last_mouse = (mx, my) if over else None
 
         if self.asleep:
@@ -929,8 +1127,7 @@ class Pet:
                 else:
                     self.draw(0)
                 self.place()
-                self.set_click_through(not (over or self.dragging or self.aiming))
-                self.root.after(30, self.tick)
+                self.set_click_through(not (over or self.dragging))
                 return
 
         if self.wall is not None:
@@ -939,13 +1136,12 @@ class Pet:
                 frame = (self.t // 6) % 2 if self.wall_idle == 0 else 0
                 self.draw_wall(frame)
                 self.place()
-                self.set_click_through(not (over or self.dragging or self.aiming))
-                self.root.after(30, self.tick)
+                self.set_click_through(not (over or self.dragging))
                 return
 
         walking = False
         dancing = self.t < self.dance_until and self.on is not None
-        if not self.dragging and not self.aiming:
+        if not self.dragging:
             if dancing:
                 if self.on in self.plats:
                     self.y = self.plats[self.on][1]
@@ -958,40 +1154,38 @@ class Pet:
             elif self.on is not None and self.on in self.plats:
                 l, t, r, b = self.plats[self.on]
                 self.y = t
-                if self.golf is None:
-                    if self.idle > 0:
-                        self.idle -= 1
-                    else:
-                        walking = True
-                        self.x += self.dir * 3
-                        self.stats["distance"] += 3
-                        cx = self.x + W / 2
-                        if (self.dir > 0 and cx > r - 6) or (self.dir < 0 and cx < l + 6):
-                            if random.random() < 0.3:
-                                self.on = None
-                                self.vx = self.dir * 2
-                                self.vy = 0.0
-                            else:
-                                self.dir *= -1
-                        elif random.random() < 0.015:
+                if self.idle > 0:
+                    self.idle -= 1
+                else:
+                    walking = True
+                    self.x += self.dir * 3 * self.k
+                    self.stats["distance"] += 3 * self.k
+                    cx = self.x + W / 2
+                    if (self.dir > 0 and cx > r - 6) or (self.dir < 0 and cx < l + 6):
+                        if random.random() < 0.3:
                             self.on = None
-                            self.vx = self.dir * 4
-                            self.vy = -random.choice((12, 18))
-                        elif random.random() < 0.01:
-                            self.idle = random.randint(30, 90)
-                        elif random.random() < 0.01:
+                            self.vx = self.dir * 2
+                            self.vy = 0.0
+                        else:
                             self.dir *= -1
+                    elif random.random() < 0.015:
+                        self.on = None
+                        self.vx = self.dir * 4
+                        self.vy = -random.choice((12, 18))
+                    elif random.random() < 0.01:
+                        self.idle = random.randint(30, 90)
+                    elif random.random() < 0.01:
+                        self.dir *= -1
             else:
                 self.on = None
 
             if self.on is None and not dancing:
                 prev_x, prev_y = self.x, self.y
-                self.vy += 1.2
-                self.y += self.vy
-                self.x += self.vx
-                attached = False
-                if self.golf is None:
-                    attached = self.try_attach_wall(self.plats, prev_x)
+                k = self.k
+                self.vy += 1.2 * k
+                self.y += self.vy * k
+                self.x += self.vx * k
+                attached = self.try_attach_wall(self.plats, prev_x)
                 if not attached:
                     cx = self.x + W / 2
                     if self.vy > 0:
@@ -1010,32 +1204,96 @@ class Pet:
                     elif self.x > bounds[2] - W:
                         self.x, self.vx = float(bounds[2] - W), -abs(self.vx) * 0.6
                     if self.y > bounds[3] + 120:
-                        self.y = float(bounds[3])
-                        self.on = ("ground", 0)
+                        idx = self.monitor_index(self.x + W / 2)
+                        ground = ("ground", idx)
+                        if ground in self.plats:
+                            self.y = float(self.plats[ground][1])
+                            self.on = ground
+                        else:
+                            self.y = float(bounds[3])
+                            self.on = None
                         self.vx = self.vy = 0.0
 
         if self.wall is not None:
             frame = (self.t // 6) % 2 if self.wall_idle == 0 else 0
             self.draw_wall(frame)
             self.place()
-            self.set_click_through(not (over or self.dragging or self.aiming))
-            self.root.after(30, self.tick)
+            self.set_click_through(not (over or self.dragging))
             return
 
         frame = (self.t // 6) % 2 if walking and not dancing else 0
         self.draw(frame, dancing)
         self.place()
-        if not self.dragging and not self.aiming:
+        if not self.dragging:
             self.set_click_through(not over)
-        self.root.after(30, self.tick)
+
+    # --------------------------------------------------------------- input
+
+    def grab(self, e):
+        self.press = (e.x_root, e.y_root)
+        self.motion = (e.x_root, e.y_root, time.time())
+        self.tvx = self.tvy = 0.0
+        self.moved = False
+        self.dragging = True
+        self.dance_until = 0
+        self.vx = self.vy = 0.0
+        self.wake()
+
+    def drag(self, e):
+        if not self.moved:
+            if abs(e.x_root - self.press[0]) < 5 and abs(e.y_root - self.press[1]) < 5:
+                return
+            self.moved = True
+            self.dragging = True
+            self.on = None
+            if self.wall is not None:
+                self.wall = None
+                self.wall_cool = 10
+        self.x = e.x_root - W / 2
+        self.y = e.y_root + H / 2
+        now = time.time()
+        px, py, pt = self.motion
+        dt = max(now - pt, 0.001)
+        self.tvx = max(-35, min(35, (e.x_root - px) / dt * 0.03))
+        self.tvy = max(-35, min(35, (e.y_root - py) / dt * 0.03))
+        self.motion = (e.x_root, e.y_root, now)
+        self.last_action = self.t
+
+    def release(self, e):
+        self.dragging = False
+        if not self.moved:
+            self.wake()
+            return
+        self.on = None
+        self.wall = None
+        self.vx, self.vy = self.tvx, self.tvy
+        if abs(self.vx) + abs(self.vy) > 1.5:
+            self.stats["throws"] += 1
 
 
 if __name__ == "__main__":
     import sys
 
+    if "--version" in sys.argv:
+        if getattr(sys, "frozen", False):
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(None, VERSION, "Clawd", 0x40)
+        else:
+            print(VERSION)
+        sys.exit(0)
+    mutex = acquire_single_instance()
+    if mutex is None:
+        sys.exit(0)
     pet = Pet()
     if "--smoke" in sys.argv:
-        pet.root.after(300, pet.toggle_golf)
-        pet.root.after(1200, pet.toggle_golf)
-        pet.root.after(1700, pet.quit)
+        pet.root.after(300, pet.open_stats)
+        pet.root.after(700, pet.open_achievements)
+        pet.root.after(1100, pet.open_looks)
+        pet.root.after(1400, pet.show_whats_new)
+        pet.root.after(1600, lambda: (pet.season_var.set("winter"),
+                                      pet.apply_season()))
+        pet.root.after(1900, pet.check_achievements)
+        pet.root.after(2100, pet.launch)
+        pet.root.after(2800, pet.quit)
     pet.run()

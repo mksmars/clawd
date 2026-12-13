@@ -5,36 +5,55 @@ All notable changes to Clawd are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.2.0] - 2026-12-04
+## [1.3.0] - 2026-12-13
 
 ### Added
 
-- Wall running: the pet grabs the vertical edge of a window, rotates 90° and runs up or down it. Reaching the top or bottom makes it let go and fall.
-- Screen-edge running: the left and right borders of the desktop are climbable surfaces too.
-- Window riding with spring physics: when a window is dragged under the pet, it follows with a damped lag, leans and leaves wind particles.
-- Desktop Golf integrated into the desktop, with no separate game window:
-  - A flag is planted on a real window or on the taskbar.
-  - The pet is launched with a drag, with a power bar and direction arrow in the HUD.
-  - The hole counts when the pet lands next to the flag on the same surface.
-  - Confetti, hearts and a short victory dance on a hole-in.
-- Golf holes follow their target window and relocate when the window is moved or closed.
-- Persistent golf stats: holes played, best hole and total strokes.
-- Multi-monitor support: platforms and the taskbar are detected for every monitor's work area.
-- Cached window scanning (12 Hz) and cached monitor layout to keep the frame rate stable.
-- State fallback to `%APPDATA%\Clawd` when the program folder is not writable, with `.bak` backups.
-- `--smoke` launch flag for a short self-test run.
-- New pixel-art sprites for the golf flag, hole, wind, dust, confetti and the lost-window alert.
+- 31 achievements built around the way the pet is used.
+  - Interaction goals: first petting, 100 and 500 pettings, first feeding, 50 and 100 feedings, first throw, 50 and 200 throws.
+  - Long-term goals: 100 metres and 1 kilometre walked, 1, 10 and 50 hours together, 1 and 10 hours of sleep, levels 5, 10 and 15.
+  - Desktop goals: 10 and 50 dances, 1 and 25 wall climbs, 1 and 25 rides on moving windows, 1 and 5 renames.
+  - Collection goals: try on a hat or glasses, and keep a 3, 7 or 30 day streak.
+  - Every achievement keeps its unlock date and shows a progress bar until it is reached.
+  - Unlocking one shows a toast above the pet and a burst of confetti.
+- A dedicated achievements window with pixel badges, per-achievement progress and an overall counter, opened from the context menu or from the stats window.
+- The achievements window filters entries by All, Unlocked and In progress, scrolls by wheel, PageUp/PageDown or the scrollbar, and keeps the list aligned to whole rows.
+- Hats and glasses: a beanie, a cap, a top hat, a crown, round glasses, shades and a monocle, each unlocked by a specific achievement.
+- A Looks window with a live preview of every item on the pet, showing locked items, their unlock condition and the current selection. The outfit is remembered between launches.
+- Seasonal ambience with Off, Auto by month and explicit Winter, Spring, Summer and Autumn modes.
+  - Winter brings small snowflakes, autumn brings falling leaves, spring brings drifting petals and summer brings warm pollen motes.
+  - The effect is a click-through layer that sits behind normal windows, appears only over the wallpaper and never interferes with programs.
+  - The pet does not interact with the effect in any way.
+- A daily streak that counts days in a row and is shown as a flame in the stats window, with achievements at 3, 7 and 30 days.
+- Three pet sizes, Small, Medium and Large, selected from the context menu and remembered between launches. Medium keeps the original size.
+- Update notifications: Clawd checks the GitHub release feed on launch, shows a toast when a newer release exists, and adds an `Update to …` menu item that opens the release page.
+- A `What's new` window that displays the changelog entry for the current version, with a link to the release page.
+- A `Check for updates` menu item for an immediate check, plus a switch for automatic update notifications. Checks fail silently when offline.
+- English and Russian localization for the whole interface, including achievements, the Look picker, update messages and the changelog viewer. English is the default.
+- Single-instance guard: a second launch exits quietly instead of creating a duplicate pet and competing for the same save file.
+- Crash protection: unexpected errors are written to `%APPDATA%\Clawd\errors.log`, and the animation loop keeps running after a failed frame.
+- Persistent window behaviour: "Always on top", language, size, outfit, seasons and update preferences are remembered between launches.
+- `--version` prints the release number, shown in a dialog in the packaged build.
 
 ### Changed
 
-- Sprite rendering now goes through a shared grid builder, so the same pixel art is rotated for wall running.
-- The stats window shows holes played and the best hole instead of games played and best score.
-- The context menu contains Desktop golf / End golf instead of Mini-games.
-- The pet waits for a shot while a golf hole is active instead of walking around the desktop.
+- The stats window is built around personal progress: level and XP, a day-streak flame, the pet with its current outfit, interaction counters, sleep and time together, distance, and an achievements summary that opens the full list.
+- The achievements window is designed for a longer list: a counter and overall progress, filters, fixed-height rows and a scrollbar.
+- The context menu is dark, matching the windows, and grouped into actions, appearance, help and startup options. Size and seasons live in submenus.
+- Riding a moving window keeps a soft spring lag capped at 8 pixels; the sprite no longer skews or stretches while the window moves.
+- Movement and gravity are time-based, so the pet keeps the same speed and behaviour at any frame rate.
+- XP now comes from pettings, throws, feedings, dances, wall climbs, window rides and renames; golf no longer contributes.
+- The interface scales with the system DPI, including the pet, the seasonal layer and every window.
+- Saving writes both the portable copy and the `%APPDATA%\Clawd` mirror on every autosave; loading falls back through the live file, its `.bak`, the mirror and the mirror's `.bak`.
+- Autostart keeps its `Run` command in sync when the program is moved.
+- `--smoke` opens the stats, achievements, Looks and What's new windows plus a season before exiting, so the whole interface can be checked in one run.
+- The pet sprite is cached per pose, size and outfit, and redrawn only when its appearance changes, which keeps the animation light.
+- Window and taskbar scanning runs less often while the pet sleeps, reducing the idle footprint.
+- Autosave runs every two minutes and on exit, so progress survives an unexpected shutdown without constant disk writes.
+- On multi-monitor desktops the pet lands on the ground of the monitor it fell over.
+- Wind particles follow the direction in which a window is dragged.
 
 ### Removed
 
-- The separate mini-games window.
-- The Catch the cookies and Jumping mini-games.
-- The `games` and `best` stats, replaced by `holes`, `best_hole` and `golf_strokes`.
-- The non-functional "Move here" context-menu item.
+- The Desktop Golf minigame, including the flag window, drag launch, power bar and aim arrow.
+- The `holes`, `best_hole` and `golf_strokes` stats and their cards in the stats window.

@@ -12,6 +12,11 @@ user32.GetWindowLongW.restype = ctypes.c_long
 user32.SetWindowLongW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_long]
 user32.SetWindowLongW.restype = ctypes.c_long
 
+dwm.DwmGetWindowAttribute.argtypes = [wt.HWND, wt.DWORD, wt.LPVOID, wt.DWORD]
+dwm.DwmGetWindowAttribute.restype = ctypes.c_long
+dwm.DwmSetWindowAttribute.argtypes = [wt.HWND, wt.DWORD, wt.LPVOID, wt.DWORD]
+dwm.DwmSetWindowAttribute.restype = ctypes.c_long
+
 WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
 MONITORENUMPROC = ctypes.WINFUNCTYPE(
     wt.BOOL, wt.HANDLE, wt.HDC, ctypes.POINTER(wt.RECT), wt.LPARAM
@@ -19,8 +24,6 @@ MONITORENUMPROC = ctypes.WINFUNCTYPE(
 
 GWL_EXSTYLE = -20
 WS_EX_TRANSPARENT = 0x20
-WS_EX_TOOLWINDOW = 0x80
-WS_EX_NOACTIVATE = 0x08000000
 
 
 class MONITORINFO(ctypes.Structure):
@@ -40,6 +43,57 @@ user32.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.POINTER(MONITORINFO)]
 user32.GetMonitorInfoW.restype = wt.BOOL
 
 
+def dpi_scale():
+    """System DPI relative to 96 DPI (1.0 = 100% scaling)."""
+    try:
+        user32.GetDpiForSystem.restype = wt.UINT
+        dpi = int(user32.GetDpiForSystem())
+    except (AttributeError, OSError):
+        dpi = 96
+    if dpi <= 0:
+        dpi = 96
+    return max(1.0, dpi / 96.0)
+
+
+def acquire_single_instance(name="ClawdPet"):
+    """Return a mutex handle, or None if another copy is already running."""
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateMutexW.argtypes = [wt.LPVOID, wt.BOOL, wt.LPCWSTR]
+    kernel32.CreateMutexW.restype = wt.HANDLE
+    kernel32.CloseHandle.argtypes = [wt.HANDLE]
+    handle = kernel32.CreateMutexW(None, False, name)
+    if not handle:
+        return None
+    if kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+        kernel32.CloseHandle(handle)
+        return None
+    return handle
+
+
+def _colorref(color):
+    color = color.lstrip("#")
+    r, g, b = (int(color[i:i + 2], 16) for i in (0, 2, 4))
+    return r | (g << 8) | (b << 16)
+
+
+def style_window(win, bg, text_color):
+    """Ask DWM for a dark title bar that matches the window body.
+
+    Windows 11 paints the caption, border and title text with the given
+    colours; Windows 10 only understands the dark-mode flag. Unsupported
+    attributes fail silently and leave the default frame in place.
+    """
+    try:
+        hwnd = user32.GetParent(win.winfo_id())
+    except (AttributeError, OSError):
+        return
+    dark = ctypes.c_int(1)
+    dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), 4)
+    for attr, color in ((35, bg), (34, bg), (36, text_color)):
+        value = ctypes.c_int(_colorref(color))
+        dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(value), 4)
+
+
 def get_platforms(ignore=()):
     ignore = set(ignore)
     res = {}
@@ -56,6 +110,8 @@ def get_platforms(ignore=()):
             return True
         r = wt.RECT()
         dwm.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(r), ctypes.sizeof(r))
+        # Windows sitting on the very top edge (maximized/snapped) have no
+        # visible edge above them, so there is nowhere for the pet to stand.
         if r.top <= 0 or r.right - r.left < 150 or r.bottom - r.top < 50:
             return True
         res[hwnd] = (r.left, r.top, r.right, r.bottom)
@@ -97,10 +153,4 @@ def set_click_through(hwnd, on):
         style |= WS_EX_TRANSPARENT
     else:
         style &= ~WS_EX_TRANSPARENT
-    user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
-
-
-def make_overlay(hwnd):
-    style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-    style |= WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
     user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
