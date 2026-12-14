@@ -18,6 +18,11 @@ def _dress(pet):
     return pet.stats["dress"]
 
 
+def _all_games(pet):
+    return min(pet.stats["games_fishing"], pet.stats["games_hopper"],
+               pet.stats["games_golf"])
+
+
 ACHIEVEMENTS = [
     # Petting
     {"id": "first_pet", "icon": "heart", "value": lambda p: p.stats["pets"], "target": 1},
@@ -63,6 +68,16 @@ ACHIEVEMENTS = [
     {"id": "streak_3", "icon": "flame", "value": _streak, "target": 3},
     {"id": "streak_7", "icon": "flame", "value": _streak, "target": 7},
     {"id": "streak_30", "icon": "flame", "value": _streak, "target": 30},
+    # Arcade
+    {"id": "first_game", "icon": "star", "value": lambda p: p.stats["games"], "target": 1},
+    {"id": "games_25", "icon": "trophy", "value": lambda p: p.stats["games"], "target": 25},
+    {"id": "all_games", "icon": "trophy", "value": _all_games, "target": 1},
+    {"id": "fish_10", "icon": "ball", "value": lambda p: p.stats["fish_caught"], "target": 10},
+    {"id": "fish_50", "icon": "ball", "value": lambda p: p.stats["fish_caught"], "target": 50},
+    {"id": "cookies_25", "icon": "cookie", "value": lambda p: p.stats["cookies"], "target": 25},
+    {"id": "cookies_100", "icon": "cookie", "value": lambda p: p.stats["cookies"], "target": 100},
+    {"id": "hole_1", "icon": "flag", "value": lambda p: p.stats["holes"], "target": 1},
+    {"id": "hole_9", "icon": "flag", "value": lambda p: p.stats["holes"], "target": 9},
 ]
 
 ACHIEVEMENT_IDS = tuple(a["id"] for a in ACHIEVEMENTS)

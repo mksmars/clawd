@@ -51,6 +51,19 @@ HATS = (
             "..GGGWWGGG..",
         ),
     },
+    {
+        "id": "headphones",
+        "req": "games_25",
+        "y": -3,
+        "colors": {"B": "#2A303B", "C": "#4F9EA8"},
+        "rows": (
+            "BBBBBBBBBBBB",
+            "BBBBBBBBBBBB",
+            "BB........BB",
+            "CC........CC",
+            "CC........CC",
+        ),
+    },
 )
 
 GLASSES = (

@@ -26,7 +26,7 @@ from ui import (
     ui_scale,
 )
 
-BASE_W, BASE_H = 560, 476
+BASE_W, BASE_H = 560, 568
 M = 24
 X2 = BASE_W - M
 
@@ -35,9 +35,10 @@ TEXT_X = AVATAR[2] + 16
 PANEL_BOX = (M, 136, X2, 360)
 CELL_W = (X2 - M) / 3
 ROW_H = (PANEL_BOX[3] - PANEL_BOX[1]) / 2
-ACH_BOX = (M, 376, X2, 452)
+ARC_BOX = (M, 376, X2, 450)
+ACH_BOX = (M, 466, X2, 542)
 XP_BAR = (TEXT_X, 90, X2, 96)
-ACH_BAR = (92, 424, 430, 428)
+ACH_BAR = (92, 514, 430, 518)
 
 CARDS = (
     ("heart", "stats.pettings", "pets", str),
@@ -142,18 +143,35 @@ class StatsWindow(tk.Toplevel):
                            font=("Segoe UI", 17, "bold"), anchor="nw",
                            tags=(f"v_{key}",))
 
+        self.arc_bg = round_rect(cv, *ARC_BOX, 16, CARD)
+        cv.create_text(M + 14, 384, text=t("menu.arcade"), fill=MUTED,
+                       font=("Segoe UI", 8, "bold"), anchor="nw")
+        arcade_cells = (
+            ("stats.best_fishing", "best_fishing"),
+            ("stats.best_hopper", "best_hopper"),
+            ("stats.best_golf", "best_golf"),
+            ("stats.games", "games"),
+        )
+        for idx, (label, key) in enumerate(arcade_cells):
+            x = M + 16 + idx * 122
+            cv.create_text(x, 400, text=t(label), fill=MUTED,
+                           font=("Segoe UI", 8), anchor="nw")
+            cv.create_text(x, 413, text="—", fill=TEXT,
+                           font=("Segoe UI", 15, "bold"), anchor="nw",
+                           tags=(f"a_{key}",))
+
         self.ach_bg = round_rect(cv, *ACH_BOX, 16, CARD, tags=("ach_hit",))
-        round_rect(cv, 38, 390, 78, 430, 11, PANEL, tags=("ach_hit",))
+        round_rect(cv, 38, 480, 78, 528, 11, PANEL, tags=("ach_hit",))
         pattern, color = ICONS["trophy"]
-        draw_icon(cv, pattern, color, 47, 399, 3, tags=("ach_hit",))
-        cv.create_text(92, 386, text=t("menu.achievements"), fill=TEXT,
+        draw_icon(cv, pattern, color, 47, 489, 3, tags=("ach_hit",))
+        cv.create_text(92, 476, text=t("menu.achievements"), fill=TEXT,
                        font=("Segoe UI", 10, "bold"), anchor="nw",
                        tags=("ach_hit",))
-        cv.create_text(92, 404, text="", fill=MUTED, font=("Segoe UI", 9),
+        cv.create_text(92, 494, text="", fill=MUTED, font=("Segoe UI", 9),
                        anchor="nw", tags=("ach_count", "ach_hit"))
         round_rect(cv, *ACH_BAR, 2, TRACK, tags=("ach_hit",))
         self.ach_fill = round_rect(cv, *ACH_BAR, 2, GOLD, tags=("ach_hit",))
-        draw_chevron(cv, 518, 414, 5, MUTED, tags=("ach_hit",))
+        draw_chevron(cv, 518, 504, 5, MUTED, tags=("ach_hit",))
         cv.itemconfig(self.ach_fill, state="hidden")
         cv.tag_bind("ach_hit", "<Button-1>", lambda e: self.pet.open_achievements())
         cv.tag_bind("ach_hit", "<Enter>",
@@ -232,6 +250,9 @@ class StatsWindow(tk.Toplevel):
         self.set_bar(self.xp_fill, XP_BAR, snap["progress"])
         for key, fmt in self.formats.items():
             cv.itemconfig(f"v_{key}", text=fmt(snap[key]))
+        for key in ("best_fishing", "best_hopper", "best_golf"):
+            cv.itemconfig(f"a_{key}", text=str(snap[key]) if snap[key] else "—")
+        cv.itemconfig("a_games", text=str(snap["games"]))
         unlocked = sum(1 for a in ACHIEVEMENTS if a["id"] in self.pet.achievements)
         cv.itemconfig("ach_count",
                       text=t("achievements.count", done=unlocked,

@@ -5,6 +5,30 @@ All notable changes to Clawd are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.5-beta] - 2026-12-14
+
+### Added
+
+- An Arcade section in the context menu with three games that run directly on the desktop instead of in a separate window. The wallpaper, the pet and every open program stay visible throughout a round.
+  - Taskbar fishing: cast towards the taskbar, wait for a bite and hook it. 45 seconds, four fish with different weights and scores.
+  - Window hopper: run and jump across the top edges of real windows, ride windows that move and collect cookies. 60 seconds.
+  - Desktop golf: a ball with gravity, bounce, friction, wind and collision against window edges. Three holes, drag to aim with a trajectory preview, and one extra stroke for an out-of-bounds ball.
+- A transparent playfield that spans the virtual desktop and lets clicks through everywhere except the pet, ball, cookies and HUD, so the programs underneath stay usable during a game.
+- Global keyboard controls: the games keep responding after another window is clicked. Space, arrow keys and A/D play; Esc leaves at any time.
+- Nine arcade achievements: first game, 25 games, all three games, 10 and 50 fish, 25 and 100 cookies, 1 and 9 holes. 40 achievements in total.
+- Headphones, a new hat unlocked at 25 arcade games.
+- An Arcade block in the stats window with the best fishing score, best hopper score, fewest golf strokes and games played.
+- XP from finished games, counted in the level progression.
+- `--smoke` now opens and closes each arcade game in addition to the windows, so a package can check the whole interface in one run.
+
+### Changed
+
+- The save format adds arcade counters and best results next to the existing stats; older saves load unchanged.
+- The context menu groups the three games under Arcade, between Looks and the sleep options.
+- The stats window is taller to fit the Arcade block between the counters and the achievements summary.
+- Hats and glasses stay on the pet while it plays.
+- The real pet waits in place off-screen during a round and returns to the same spot afterwards, instead of wandering behind the game.
+
 ## [1.3.0] - 2026-12-13
 
 ### Added

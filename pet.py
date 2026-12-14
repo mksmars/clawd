@@ -44,12 +44,14 @@ from whats_new import WhatsNewWindow
 
 STAT_KEYS = (
     "pets", "throws", "feeds", "dances", "walls", "rides", "renames", "dress",
-    "sleep", "uptime", "distance",
+    "sleep", "uptime", "distance", "games", "games_fishing", "games_hopper",
+    "games_golf", "best_fishing", "best_hopper", "best_golf", "fish_caught",
+    "cookies", "holes",
 )
 CONFETTI = ("#F2545B", "#F2C14E", "#8FD3C7", "#9B8CFF", "#DA7756", "#FFFFFF")
 SAVE_EVERY = 120.0
 RIDE_MAX = 8.0
-VERSION = "1.3.0"
+VERSION = "1.3.5-beta"
 
 S = W = H = CW = CH = OX = OY = 0
 
@@ -118,6 +120,7 @@ class Pet:
         self.season_var = tk.StringVar(value=state["season"])
         self.updates_var = tk.BooleanVar(value=bool(state["updates"]))
         self.last_version = state["last_version"]
+        self.smoke = False
         self.update_version = ""
         self.update_url = ""
         self.update_checking = False
@@ -167,6 +170,7 @@ class Pet:
         self.looks_win = None
         self.news_win = None
         self.season_overlay = None
+        self.game = None
         self.last_time = time.perf_counter()
         self.ride_sx = self.ride_sy = 0.0
         self.ride_vx = self.ride_vy = 0.0
@@ -236,6 +240,14 @@ class Pet:
         menu.add_command(label=t("menu.stats"), command=self.open_stats)
         menu.add_command(label=t("menu.achievements"), command=self.open_achievements)
         menu.add_command(label=t("menu.looks"), command=self.open_looks)
+        arcade = submenu()
+        arcade.add_command(label=t("menu.game_fishing"),
+                           command=lambda: self.start_game("fishing"))
+        arcade.add_command(label=t("menu.game_hopper"),
+                           command=lambda: self.start_game("hopper"))
+        arcade.add_command(label=t("menu.game_golf"),
+                           command=lambda: self.start_game("golf"))
+        menu.add_cascade(label=t("menu.arcade"), menu=arcade)
         menu.add_separator()
         menu.add_command(label=t("menu.sleep"), command=self.toggle_sleep)
         menu.add_checkbutton(
@@ -354,6 +366,7 @@ class Pet:
             + self.stats["walls"] * 6
             + self.stats["rides"] * 4
             + self.stats["renames"] * 5
+            + self.stats["games"] * 8
         )
         level = int(math.sqrt(xp / 60)) + 1
         base = 60 * (level - 1) ** 2
@@ -567,6 +580,69 @@ class Pet:
             pass
         self.looks_win = LooksWindow(self)
 
+    # ---------------------------------------------------------------- arcade
+
+    def start_game(self, kind):
+        self.wake()
+        if self.game is not None:
+            self.game.close()
+            return
+        if self.wall is not None:
+            self.detach_wall(push=False)
+        self.refresh_platforms(force=True)
+        try:
+            if kind == "fishing":
+                from games.fishing import FishingGame as Game
+            elif kind == "hopper":
+                from games.hopper import HopperGame as Game
+            else:
+                from games.golf import GolfGame as Game
+            self.root.withdraw()
+            self.game = Game(self)
+        except Exception:
+            from log import log_exception
+
+            log_exception()
+            try:
+                self.root.deiconify()
+            except tk.TclError:
+                pass
+            self.game = None
+
+    def stop_smoke_game(self):
+        if self.game is not None:
+            self.game.close()
+
+    def game_finished(self, game):
+        if self.game is not game:
+            return
+        self.game = None
+        try:
+            self.root.deiconify()
+            self.root.lift()
+            if self.topmost.get():
+                self.root.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        self.refresh_platforms(force=True)
+        self.check_achievements()
+
+    def arcade_result(self, game, score=0, counts=None, best=None, lower=False):
+        if self.smoke:
+            return
+        self.stats["games"] += 1
+        key = f"games_{game}"
+        self.stats[key] = self.stats.get(key, 0) + 1
+        for name, inc in (counts or {}).items():
+            if name in self.stats:
+                self.stats[name] = max(0, int(self.stats[name]) + int(inc))
+        if best is not None:
+            best_key = f"best_{game}"
+            current = int(self.stats.get(best_key, 0))
+            if current <= 0 or (best < current if lower else best > current):
+                self.stats[best_key] = int(best)
+        self.save()
+
     # ------------------------------------------------------------- appearance
 
     def change_size(self):
@@ -720,6 +796,9 @@ class Pet:
         )
 
     def quit(self):
+        if self.game is not None:
+            self.game.close()
+            self.game = None
         self.alive = False
         self.save()
         if self.season_overlay is not None:
@@ -1069,6 +1148,9 @@ class Pet:
             self.wall_cool -= 1
         self.update_toast()
         self.poll_updates()
+        if self.game is not None:
+            # The real pet waits off-screen while its drawn copy plays.
+            return
         if self.t % 30 == 0:
             self.check_achievements()
         self.refresh_platforms()
@@ -1287,6 +1369,7 @@ if __name__ == "__main__":
         sys.exit(0)
     pet = Pet()
     if "--smoke" in sys.argv:
+        pet.smoke = True
         pet.root.after(300, pet.open_stats)
         pet.root.after(700, pet.open_achievements)
         pet.root.after(1100, pet.open_looks)
@@ -1294,6 +1377,12 @@ if __name__ == "__main__":
         pet.root.after(1600, lambda: (pet.season_var.set("winter"),
                                       pet.apply_season()))
         pet.root.after(1900, pet.check_achievements)
-        pet.root.after(2100, pet.launch)
-        pet.root.after(2800, pet.quit)
+        pet.root.after(2100, lambda: pet.start_game("fishing"))
+        pet.root.after(2500, pet.stop_smoke_game)
+        pet.root.after(2600, lambda: pet.start_game("hopper"))
+        pet.root.after(3000, pet.stop_smoke_game)
+        pet.root.after(3100, lambda: pet.start_game("golf"))
+        pet.root.after(3500, pet.stop_smoke_game)
+        pet.root.after(3700, pet.launch)
+        pet.root.after(4500, pet.quit)
     pet.run()

@@ -25,11 +25,11 @@ from ui import (
 )
 
 BASE_W, BASE_H = 560, 456
-M = 24
+M = 26
 X2 = BASE_W - M
 
-CARD_W = 94
-GAP = 10
+CARD_W = 78
+GAP = 8
 CARD_H = 128
 HAT_TOP = 98
 GLASS_TOP = 264

@@ -15,7 +15,7 @@ LOCAL = os.path.join(FOLDER, "clawd_state.json")
 APPDATA = os.path.join(appdata_folder(), "clawd_state.json")
 
 DEFAULTS = {
-    "version": 4,
+    "version": 5,
     "name": "clawd",
     "language": "en",
     "topmost": True,
@@ -41,6 +41,16 @@ DEFAULTS = {
     "x": 300.0,
     "y": 0.0,
     "achievements": {},
+    "games": 0,
+    "games_fishing": 0,
+    "games_hopper": 0,
+    "games_golf": 0,
+    "best_fishing": 0,
+    "best_hopper": 0,
+    "best_golf": 0,
+    "fish_caught": 0,
+    "cookies": 0,
+    "holes": 0,
 }
 
 

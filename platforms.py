@@ -25,6 +25,44 @@ MONITORENUMPROC = ctypes.WINFUNCTYPE(
 GWL_EXSTYLE = -20
 WS_EX_TRANSPARENT = 0x20
 
+GW_HWNDNEXT = 2
+GA_ROOT = 2
+
+
+class POINT(ctypes.Structure):
+    _fields_ = [("x", wt.LONG), ("y", wt.LONG)]
+
+
+user32.WindowFromPoint.argtypes = [POINT]
+user32.WindowFromPoint.restype = wt.HWND
+user32.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+user32.GetAncestor.restype = wt.HWND
+user32.GetWindow.argtypes = [wt.HWND, wt.UINT]
+user32.GetWindow.restype = wt.HWND
+
+
+def _top_root_at(x, y, ignore):
+    """Topmost root window at a screen point, skipping our own windows."""
+    hwnd = user32.WindowFromPoint(POINT(int(x), int(y)))
+    for _ in range(32):
+        if not hwnd:
+            return None
+        root = user32.GetAncestor(hwnd, GA_ROOT) or hwnd
+        if root not in ignore:
+            return root
+        hwnd = user32.GetWindow(root, GW_HWNDNEXT)
+    return None
+
+
+def window_on_top(hwnd, rect, ignore):
+    """True when at least one point of the window's top edge is uncovered."""
+    left, top, right, bottom = rect
+    for frac in (0.22, 0.5, 0.78):
+        x = left + (right - left) * frac
+        if _top_root_at(x, top + 3, ignore) == hwnd:
+            return True
+    return False
+
 
 class MONITORINFO(ctypes.Structure):
     _fields_ = [
@@ -113,6 +151,8 @@ def get_platforms(ignore=()):
         # Windows sitting on the very top edge (maximized/snapped) have no
         # visible edge above them, so there is nowhere for the pet to stand.
         if r.top <= 0 or r.right - r.left < 150 or r.bottom - r.top < 50:
+            return True
+        if not window_on_top(hwnd, (r.left, r.top, r.right, r.bottom), ignore):
             return True
         res[hwnd] = (r.left, r.top, r.right, r.bottom)
         return True
